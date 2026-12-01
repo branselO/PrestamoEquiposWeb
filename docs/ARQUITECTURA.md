@@ -35,8 +35,6 @@ PaginaRegistro/
 │   ├── devolucion_views.py
 │   ├── correos.py       # confirmaciones de préstamo, sanción y devolución
 │   └── Templates/Prestamos/
-├── media/               # MEDIA_ROOT; fotos de dispositivos
-└── huellas-gabor/       # PNG que el lector escribe si corre en este proceso
 ```
 
 `agente-kiosco/` no es una app Django. `empaquetar.py` copia desde `Usuarios/hardware/` los módulos del lector y omite `biometria_cache.py`. El `__init__.py` del zip es más corto que el del servidor: solo reexporta `VERSION_AGENTE` y `VERSION_CONTRATO`.
