@@ -45,7 +45,6 @@ El detalle de flujos, seguridad y hardware está en [docs/ARQUITECTURA.md](docs/
 prestamoequiposweb/
 ├── requirements.txt          # Django y librerías del servidor y del lector
 ├── prueba_as608.py           # Script suelto con Adafruit y puerto COM4 fijo
-├── to_do.txt
 ├── agente-kiosco/            # Empaquetado del agente, sin Django ni Postgres
 └── PaginaRegistro/
     ├── manage.py
