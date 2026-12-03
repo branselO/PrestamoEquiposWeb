@@ -1,8 +1,7 @@
 """Lector R503 usado por registro, login y préstamos.
 
-Los scripts de la carpeta siguen pudiendo ejecutarse solos. Django importa
-este paquete y usa los mismos nombres de antes. El zip del kiosco copia este
-paquete sin biometria_cache.py.
+Django importa este paquete. El zip del kiosco copia el lector sin el índice
+biométrico, que se queda en el servidor.
 """
 
 from .contrato import VERSION_AGENTE, VERSION_CONTRATO
@@ -13,13 +12,11 @@ from .hardware import (
     capturar_toma_para_pantalla,
     comparar_minucias_fast,
     deserializar_template,
-    enroll_fingerprint_to_db,
-    encontrar_puerto_arduino,
+    encontrar_puerto,
     estado_sensor,
     fusionar_plantilla,
     get_sensor,
     minucias_desde_texto,
-    png_data_url,
     publicar_estado,
     serializar_template,
 )
@@ -33,13 +30,11 @@ __all__ = [
     "capturar_toma_para_pantalla",
     "comparar_minucias_fast",
     "deserializar_template",
-    "enroll_fingerprint_to_db",
-    "encontrar_puerto_arduino",
+    "encontrar_puerto",
     "estado_sensor",
     "fusionar_plantilla",
     "get_sensor",
     "minucias_desde_texto",
-    "png_data_url",
     "publicar_estado",
     "serializar_template",
 ]

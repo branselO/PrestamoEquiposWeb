@@ -40,7 +40,6 @@ try:
         estado_sensor,
         get_sensor,
         minucias_desde_texto,
-        png_data_url,
         publicar_estado,
         serializar_template,
     )
@@ -59,7 +58,6 @@ except ImportError:
         estado_sensor,
         get_sensor,
         minucias_desde_texto,
-        png_data_url,
         publicar_estado,
         serializar_template,
     )
@@ -171,12 +169,11 @@ def capturar_una_toma(datos):
             return 400, {"ok": False, "mensaje": str(error)}
 
     def operacion(sensor):
-        pixeles, minucias = capturar_toma_para_pantalla(sensor, numero, primera)
+        minucias = capturar_toma_para_pantalla(sensor, numero, primera)
         return 200, {
             "ok": True,
             "numero": numero,
             "minucias": _minucias_b64(minucias),
-            "imagen": png_data_url(pixeles),
             "mensaje": estado_sensor(),
         }
 

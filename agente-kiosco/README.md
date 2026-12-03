@@ -2,7 +2,7 @@
 
 Artefacto chico: solo el proceso local que lee el R503 por USB. **No** lleva Django, Postgres ni el resto del repo.
 
-La foto del R503 es de 192×192. Las huellas guardadas con el AS608 óptico no coinciden: hay que volver a registrar a cada persona. Si un kiosco siguiera con el AS608, el mismo agente acepta esa foto de 256×288.
+La foto del R503 es de 192×192 y se queda en el kiosco: el navegador solo recibe las minucias. Hay que volver a registrar a cada persona.
 
 La página web sigue saliendo del servidor. El navegador del kiosco llama a `http://127.0.0.1:8766`.
 

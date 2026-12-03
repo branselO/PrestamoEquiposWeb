@@ -155,19 +155,6 @@ def _limpiar_tomas(request):
     request.session.modified = True
 
 
-def _png_del_kiosco(texto):
-    prefijo = 'data:image/png;base64,'
-    if not isinstance(texto, str) or not texto.startswith(prefijo):
-        return None
-    try:
-        png = base64.b64decode(texto[len(prefijo):], validate=True)
-    except (ValueError, TypeError):
-        return None
-    if not png.startswith(b'\x89PNG'):
-        return None
-    return texto
-
-
 def _guardar_usuario(temp_data, template_bytes):
     user = CustomUser(
         email=temp_data['email'],
@@ -259,19 +246,6 @@ def api_registrar_huella(request):
                 },
                 status=400,
             )
-        imagen = _png_del_kiosco(cuerpo.get('imagen'))
-        if imagen is None:
-            return JsonResponse(
-                {
-                    'status': 'error',
-                    'message': 'La foto de la toma no llegó. Vuelve a capturar.',
-                    'toma': len(tomas),
-                    'total': TOMA_TOTAL,
-                    'completo': False,
-                },
-                status=400,
-            )
-
         numero = len(tomas) + 1
         tomas.append(base64.b64encode(serializar_template(minucias)).decode('ascii'))
         request.session[SESION_TOMAS] = tomas
@@ -280,8 +254,7 @@ def api_registrar_huella(request):
         if numero < TOMA_TOTAL:
             return JsonResponse({
                 'status': 'captura',
-                'message': f'Toma {numero} lista. Revisa la foto y pulsa Continuar.',
-                'imagen': imagen,
+                'message': f'Toma {numero} lista. Levanta el dedo y pulsa Continuar.',
                 'toma': numero,
                 'total': TOMA_TOTAL,
                 'completo': False,
@@ -296,7 +269,6 @@ def api_registrar_huella(request):
                 {
                     'status': 'error',
                     'message': 'Las cuatro tomas no alcanzaron para una plantilla. Vuelve a registrar el centro del dedo.',
-                    'imagen': imagen,
                     'toma': 0,
                     'total': TOMA_TOTAL,
                     'completo': False,
@@ -312,7 +284,6 @@ def api_registrar_huella(request):
         return JsonResponse({
             'status': 'success',
             'message': 'Huella y usuario guardados. Ya puedes entrar.',
-            'imagen': imagen,
             'toma': numero,
             'total': TOMA_TOTAL,
             'completo': True,

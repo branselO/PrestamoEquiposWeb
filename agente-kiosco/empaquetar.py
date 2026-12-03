@@ -31,8 +31,8 @@ MODULOS = (
     "contrato.py",
     "hardware.py",
     "huella_pc.py",
+    "lector.py",
     "prueba_gabor.py",
-    "verificar_as608.py",
 )
 
 INIT_HARDWARE_KIOSCO = '''\

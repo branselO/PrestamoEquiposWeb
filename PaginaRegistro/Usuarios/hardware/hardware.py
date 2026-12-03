@@ -1,32 +1,18 @@
 """Lectura de huellas para el proyecto web.
 
-La interfaz es la de prestamoequiposweb: `get_sensor`, `enroll_fingerprint_to_db`,
-`capturar_minucias_en_vivo` y el padrón en RAM. Por dentro usa el enlace que sí
-contesta en este módulo.
+El R503 sale de fábrica a 57600. La foto es de 192×192 y solo se usa para
+sacar minucias; la pantalla no la muestra. El anillo cambia con el comando
+0x35. Si el módulo no lo entiende, la captura sigue.
 
-El R503 sale de fábrica a 57600 y la foto es de 192×192, dos píxeles de 4 bits
-por byte. El AS608 óptico sigue aceptándose si la descarga mide 256×288.
-No se reescribe el registro de baudios del módulo.
-
-La foto se baja con el lector de `verificar_as608.py`. Una foto sin dedo que
-igual trae la rejilla del prisma se descarta. El anillo del R503 cambia de
-color con el comando 0x35; si el módulo no lo entiende, la captura sigue.
-
-Registrar pide cuatro veces el centro del mismo dedo. La foto se toma en cuanto
-dos lecturas seguidas se parecen; ya no hay una pausa fija de 3 segundos. Cada toma tiene que parecerse a la
-primera (0.35) y la plantilla se queda con las minucias que se repiten,
-promediadas. Identificar es una sola foto. La comparación también prueba un
-corrimiento de hasta 24 píxeles.
+Registrar pide cuatro veces el centro del mismo dedo. Cada toma tiene que
+parecerse a la primera (0.35) y la plantilla se queda con las minucias que se
+repiten. Identificar es una sola foto.
 
 `locX` del extractor es la fila y `locY` es la columna. El realce de Gabor sale
-en bool y hay que pasarlo a 0/255. Las rayas de una fila se quitan antes de
-medir. El PNG guarda los píxeles originales.
-
-En Django, `prueba_gabor.py`, `verificar_as608.py` y `huella_pc.py` tienen que
-estar en el mismo paquete o en el PYTHONPATH. El puerto se detecta solo y
-prefiere el puente Silicon Labs CP210x, con el número COM que Windows le
-asigne. La velocidad también: prueba la última que contestó y, si no responde,
-barre 57600, 67200, 9600 y el resto. `HUELLA_PUERTO` y `HUELLA_BAUD` la fuerzan.
+en bool y hay que pasarlo a 0/255. El puerto se detecta solo y prefiere el
+puente Silicon Labs CP210x. La velocidad prueba la última que contestó y, si
+no responde, barre 57600, 115200, 38400, 19200 y 9600. `HUELLA_PUERTO` y
+`HUELLA_BAUD` la fuerzan.
 """
 
 from __future__ import annotations
@@ -37,33 +23,40 @@ import os
 import time
 import warnings
 import zlib
-from pathlib import Path
 
 import numpy as np
 import serial
 import serial.tools.list_ports
 
 try:
-    from .huella_pc import (
-        _quitar_bandas,
-        analizar,
-        escribir_png,
-        interpretar_imagen,
-        medidas_de_pixeles,
-        png_de_pixeles,
+    from .huella_pc import ALTO, ANCHO, decodificar_imagen
+    from .lector import (
+        AURA_APAGADO,
+        AURA_FIJO,
+        AURA_PARPADEAR,
+        AURA_RESPIRAR,
+        CAPTURAR_IMAGEN,
+        COLOR_AMARILLO,
+        COLOR_AZUL,
+        COLOR_BLANCO,
+        COLOR_ROJO,
+        COLOR_VERDE,
+        TIEMPO_DESCARGA,
+        Lector,
+        SinRespuesta,
+        acordar_baud,
+        elegir_puerto,
     )
     from .prueba_gabor import (
         MIN_COMUNES,
         UMBRAL,
-        acordar_baud,
         comparar_rapido,
         extraer_minucias,
         fusionar_plantilla,
     )
-    from .verificar_as608 import (
-        ALTO_IMAGEN,
-        ANCHO_IMAGEN,
-        AS608,
+except ImportError:
+    from huella_pc import ALTO, ANCHO, decodificar_imagen
+    from lector import (
         AURA_APAGADO,
         AURA_FIJO,
         AURA_PARPADEAR,
@@ -75,43 +68,17 @@ try:
         COLOR_ROJO,
         COLOR_VERDE,
         TIEMPO_DESCARGA,
+        Lector,
         SinRespuesta,
+        acordar_baud,
         elegir_puerto,
-    )
-except ImportError:
-    from huella_pc import (
-        _quitar_bandas,
-        analizar,
-        escribir_png,
-        interpretar_imagen,
-        medidas_de_pixeles,
-        png_de_pixeles,
     )
     from prueba_gabor import (
         MIN_COMUNES,
         UMBRAL,
-        acordar_baud,
         comparar_rapido,
         extraer_minucias,
         fusionar_plantilla,
-    )
-    from verificar_as608 import (
-        ALTO_IMAGEN,
-        ANCHO_IMAGEN,
-        AS608,
-        AURA_APAGADO,
-        AURA_FIJO,
-        AURA_PARPADEAR,
-        AURA_RESPIRAR,
-        CAPTURAR_IMAGEN,
-        COLOR_AMARILLO,
-        COLOR_AZUL,
-        COLOR_BLANCO,
-        COLOR_ROJO,
-        COLOR_VERDE,
-        TIEMPO_DESCARGA,
-        SinRespuesta,
-        elegir_puerto,
     )
 
 BAUDRATE = 57600
@@ -121,9 +88,7 @@ TOMA_TOTAL = 4
 ESPERA_QUIETO = 1.0
 QUIETO_DIFERENCIA = 12.0
 ESPERA_DEDO = 60.0
-ESPERA_LEVANTAR = 20.0
 INTENTOS_POR_TOMA = 3
-CARPETA = Path("huellas-gabor")
 ESTADO_SENSOR = "Iniciando..."
 _cancelar_lectura = None
 
@@ -209,11 +174,7 @@ def _pausa_anillo() -> None:
         time.sleep(PAUSA_ANILLO)
 
 
-def _es_rejilla(pixeles: bytes, ancho: int, alto: int) -> bool:
-    return analizar(pixeles, ancho, alto).motivo == "rejilla"
-
-
-def encontrar_puerto_arduino():
+def encontrar_puerto():
     """Devuelve el CP210x (Silicon Labs) o, si no hay otro, el único puerto serie."""
     forzado = os.environ.get("HUELLA_PUERTO")
     if forzado:
@@ -260,7 +221,7 @@ def _abrir_serie(puerto: str, baud: int):
 
 def get_sensor(puerto: str | None = None):
     """Abre el lector en el puerto y la velocidad que contesten, y devuelve sensor y serie."""
-    puerto = puerto or encontrar_puerto_arduino()
+    puerto = puerto or encontrar_puerto()
     if not puerto:
         _estado("Sensor no detectado.")
         raise RuntimeError(
@@ -274,7 +235,7 @@ def get_sensor(puerto: str | None = None):
     except serial.SerialException as exc:
         _estado("No se pudo abrir el puerto.")
         raise RuntimeError(f"No se pudo abrir {puerto}: {exc}") from exc
-    sensor = AS608(serie)
+    sensor = Lector(serie)
     try:
         baud_ok, respuesta = acordar_baud(sensor, baud, avisar=_estado)
     except SinRespuesta:
@@ -284,7 +245,7 @@ def get_sensor(puerto: str | None = None):
         if ruido:
             raise RuntimeError(
                 f"Llegaron bytes en {puerto} y ninguno formó una trama del lector. "
-                "Revisa TX, RX y la tierra común. El R503 habla a 3.3 V."
+                "Revisa TX, RX y la tierra común. El R503 habla a 3.3 V y a 57600."
             )
         raise RuntimeError(
             f"{puerto} abrió y el sensor no envió nada, ni a {baud} ni en el resto de velocidades. "
@@ -303,37 +264,32 @@ def get_sensor(puerto: str | None = None):
     return sensor, serie
 
 
-def _leer_foto(sensor: AS608) -> tuple[bytes | None, int | None, int | None, int | None]:
+def _leer_foto(sensor: Lector) -> tuple[bytes | None, int | None]:
     try:
         ack = sensor.comando(CAPTURAR_IMAGEN, timeout=3)
     except Exception:
-        return None, None, None, None
+        return None, None
     if not ack.datos:
-        return None, None, None, None
+        return None, None
     codigo = ack.datos[0]
     if codigo != 0x00:
-        return None, None, None, codigo
+        return None, codigo
     try:
         _codigo_bajada, crudo = sensor.bajar_imagen(TIEMPO_DESCARGA)
     except Exception:
-        return None, None, None, codigo
+        return None, codigo
     if not crudo:
-        return None, None, None, codigo
-    foto = interpretar_imagen(crudo)
-    if foto is None:
-        return None, None, None, codigo
-    pixeles, ancho, alto = foto
-    return pixeles, ancho, alto, codigo
+        return None, codigo
+    pixeles = decodificar_imagen(crudo, ANCHO, ALTO)
+    if pixeles is None:
+        return None, codigo
+    return pixeles, codigo
 
 
-def _minucias_de_foto(pixeles: bytes, ancho: int | None = None, alto: int | None = None) -> np.ndarray | None:
-    if ancho is None or alto is None:
-        medidas = medidas_de_pixeles(pixeles)
-        if medidas is None:
-            return None
-        ancho, alto = medidas
-    limpio = _quitar_bandas(pixeles, ancho, alto)
-    imagen = np.frombuffer(limpio, dtype=np.uint8).reshape((alto, ancho)).copy()
+def _minucias_de_foto(pixeles: bytes) -> np.ndarray | None:
+    if len(pixeles) != ANCHO * ALTO:
+        return None
+    imagen = np.frombuffer(pixeles, dtype=np.uint8).reshape((ALTO, ANCHO)).copy()
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=FutureWarning, module=r"fingerprint_feature_extractor")
         warnings.filterwarnings("ignore", category=FutureWarning, module=r"skimage")
@@ -341,14 +297,6 @@ def _minucias_de_foto(pixeles: bytes, ancho: int | None = None, alto: int | None
     if minucias is None or len(minucias) < MIN_COMUNES:
         return None
     return minucias
-
-
-def _guardar_toma(carpeta: Path, pixeles: bytes, numero: int, ancho: int, alto: int) -> Path:
-    carpeta.mkdir(parents=True, exist_ok=True)
-    escribir_png(carpeta / "ultimo.png", pixeles, ancho, alto)
-    ruta = carpeta / f"toma-{numero}.png"
-    escribir_png(ruta, pixeles, ancho, alto)
-    return ruta
 
 
 def _diferencia(primera: bytes, segunda: bytes) -> float:
@@ -359,56 +307,27 @@ def _diferencia(primera: bytes, segunda: bytes) -> float:
     return float(np.mean(np.abs(a - b)))
 
 
-def _esperar_apoyo(sensor: AS608, mensaje: str, limite: float) -> tuple[bytes, int, int] | None:
+def _esperar_apoyo(sensor: Lector, mensaje: str, limite: float) -> bytes | None:
     anillo_esperando(sensor)
     fin = time.monotonic() + limite
     while time.monotonic() < fin:
         _revisar_cancelacion()
         _estado(mensaje)
-        pixeles, ancho, alto, codigo = _leer_foto(sensor)
-        if pixeles is None or ancho is None or alto is None:
+        pixeles, codigo = _leer_foto(sensor)
+        if pixeles is None:
             if codigo == 0x02:
                 _estado("No hay dedo en el sensor. Apoya el centro.")
             time.sleep(0.2)
             continue
-        if _es_rejilla(pixeles, ancho, alto):
-            _estado("Sigo viendo el cristal. Apoya el centro del dedo, con presión media.")
-            time.sleep(0.2)
-            continue
-        return pixeles, ancho, alto
+        return pixeles
     return None
 
 
-def _esperar_levantar(sensor: AS608, anterior: bytes, limite: float) -> None:
-    anillo_levantar(sensor)
-    fin = time.monotonic() + limite
-    while time.monotonic() < fin:
-        _revisar_cancelacion()
-        _estado("Levanta el dedo.")
-        pixeles, ancho, alto, _codigo = _leer_foto(sensor)
-        if pixeles is None or ancho is None or alto is None:
-            return
-        if _es_rejilla(pixeles, ancho, alto):
-            return
-        if _diferencia(pixeles, anterior) >= 30:
-            return
-        time.sleep(0.2)
-    _estado("Sigo viendo el dedo.")
-    anillo_error(sensor)
-    raise RuntimeError("Sigo viendo el dedo. Levántalo por completo antes de la siguiente toma.")
-
-
-def _confirmar_quieto(
-    sensor: AS608,
-    apoyo: bytes,
-    ancho: int,
-    alto: int,
-    espera: float,
-) -> tuple[bytes | None, int | None, int | None, int | None]:
+def _confirmar_quieto(sensor: Lector, apoyo: bytes, espera: float) -> tuple[bytes | None, int | None]:
     """Segunda foto apenas el dedo deja de moverse. `espera` es el máximo, no una pausa fija."""
     if espera <= 0:
         anillo_foto(sensor)
-        return apoyo, ancho, alto, 0
+        return apoyo, 0
     _estado("Dedo detectado. Manténlo quieto.")
     pausa = min(0.2, espera)
     time.sleep(pausa)
@@ -416,43 +335,35 @@ def _confirmar_quieto(
     anterior = apoyo
     while True:
         _revisar_cancelacion()
-        pixeles, ancho_foto, alto_foto, codigo = _leer_foto(sensor)
-        if pixeles is None or ancho_foto is None or alto_foto is None:
+        pixeles, codigo = _leer_foto(sensor)
+        if pixeles is None:
             if time.monotonic() >= fin:
-                return None, None, None, codigo
+                return None, codigo
             _estado("Se levantó el dedo. Apóyalo otra vez en el centro.")
             time.sleep(0.12)
             continue
-        if _es_rejilla(pixeles, ancho_foto, alto_foto):
-            if time.monotonic() >= fin:
-                return pixeles, ancho_foto, alto_foto, codigo
-            _estado("Apoya el centro del dedo, con un poco más de presión.")
-            anterior = None
-            time.sleep(0.12)
-            continue
         if anterior is not None and _diferencia(pixeles, anterior) <= QUIETO_DIFERENCIA:
-            _estado("Dedo quieto. Guardando la foto...")
+            _estado("Dedo quieto. Leyendo la huella...")
             anillo_foto(sensor)
-            return pixeles, ancho_foto, alto_foto, codigo
+            return pixeles, codigo
         if time.monotonic() >= fin:
-            _estado("Guardando la foto...")
+            _estado("Leyendo la huella...")
             anillo_foto(sensor)
-            return pixeles, ancho_foto, alto_foto, codigo
+            return pixeles, codigo
         anterior = pixeles
         _estado("Dedo detectado. Manténlo quieto.")
         time.sleep(0.1)
 
 
 def _capturar_toma(
-    sensor: AS608,
+    sensor: Lector,
     numero: int,
     primera: np.ndarray | None,
     espera: float,
-    carpeta: Path,
     limite_dedo: float,
     aviso: str | None = None,
     numerar: bool = True,
-) -> tuple[bytes, np.ndarray]:
+) -> np.ndarray:
     aviso = aviso or AVISOS[numero - 1].format(n=numero, total=TOMA_TOTAL)
     for _intento in range(INTENTOS_POR_TOMA):
         _revisar_cancelacion()
@@ -461,23 +372,17 @@ def _capturar_toma(
             _estado("No llegó el dedo.")
             anillo_error(sensor)
             raise RuntimeError("No llegó el dedo a tiempo. Apoya el centro del lector.")
-        pixeles_apoyo, ancho, alto = apoyo
-        pixeles, ancho, alto, codigo = _confirmar_quieto(sensor, pixeles_apoyo, ancho, alto, espera)
-        if pixeles is None or ancho is None or alto is None:
+        pixeles, codigo = _confirmar_quieto(sensor, apoyo, espera)
+        if pixeles is None:
             if codigo == 0x02:
-                _estado("GenImg 0x02: no hay dedo en el sensor.")
+                _estado("No hay dedo en el sensor.")
             else:
-                _estado("No llegó la foto. Apoya otra vez el centro.")
+                _estado("No llegó la lectura. Apoya otra vez el centro.")
             anillo_error(sensor)
             _pausa_anillo()
             continue
-        if _es_rejilla(pixeles, ancho, alto):
-            _estado("La foto salió del cristal. Apoya el centro y no lo muevas.")
-            anillo_error(sensor)
-            _pausa_anillo()
-            continue
-        _estado("Procesando la foto...")
-        minucias = _minucias_de_foto(pixeles, ancho, alto)
+        _estado("Procesando la huella...")
+        minucias = _minucias_de_foto(pixeles)
         if minucias is None:
             _estado("Pocas minucias. Limpia el dedo y el lector, y apoya otra vez el centro.")
             anillo_error(sensor)
@@ -497,16 +402,10 @@ def _capturar_toma(
         elif numerar:
             _estado(f"Toma {numero} lista, {len(minucias)} minucias.")
         else:
-            _estado("Foto lista. Buscando a quién pertenece...")
-        if numerar:
-            _guardar_toma(carpeta, pixeles, numero, ancho, alto)
-        else:
-            carpeta.mkdir(parents=True, exist_ok=True)
-            ruta = carpeta / "ultimo.png"
-            escribir_png(ruta, pixeles, ancho, alto)
+            _estado("Huella leída. Buscando a quién pertenece...")
         anillo_toma_ok(sensor)
         _pausa_anillo()
-        return pixeles, minucias
+        return minucias
     _estado(f"No pude aceptar la toma {numero}.")
     anillo_error(sensor)
     raise RuntimeError(
@@ -515,13 +414,13 @@ def _capturar_toma(
 
 
 def capturar_toma_para_pantalla(
-    sensor: AS608,
+    sensor: Lector,
     numero: int,
     primera: np.ndarray | None,
     espera: float = ESPERA_QUIETO,
     limite_dedo: float = ESPERA_DEDO,
-) -> tuple[bytes, np.ndarray]:
-    """Una sola toma. La página muestra el PNG y espera a que la persona continúe."""
+) -> np.ndarray:
+    """Una sola toma. Devuelve las minucias, sin foto para la pantalla."""
     if numero < 1 or numero > TOMA_TOTAL:
         raise RuntimeError(f"La toma {numero} no forma parte del registro de {TOMA_TOTAL}.")
     return _capturar_toma(
@@ -529,20 +428,9 @@ def capturar_toma_para_pantalla(
         numero,
         primera,
         espera,
-        CARPETA,
         limite_dedo,
         aviso=AVISOS[numero - 1].format(n=numero, total=TOMA_TOTAL),
     )
-
-
-def png_data_url(pixeles: bytes, ancho: int | None = None, alto: int | None = None) -> str:
-    if ancho is None or alto is None:
-        medidas = medidas_de_pixeles(pixeles)
-        if medidas is None:
-            raise ValueError("La foto no tiene un tamaño de R503 ni de AS608.")
-        ancho, alto = medidas
-    png = png_de_pixeles(pixeles, ancho, alto)
-    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 
 def serializar_template(matriz_minucias: np.ndarray) -> bytes:
@@ -591,54 +479,18 @@ def comparar_minucias_fast(
     return float(comparar_rapido(m_captura, m_db, dist_tol, ang_tol_rad))
 
 
-def _enrolar(
-    sensor: AS608,
-    espera: float = ESPERA_QUIETO,
-    carpeta: Path | None = None,
-    limite_dedo: float = ESPERA_DEDO,
-    limite_levantar: float = ESPERA_LEVANTAR,
-) -> np.ndarray:
-    carpeta = carpeta or CARPETA
-    tomas: list[np.ndarray] = []
-    anterior: bytes | None = None
-    for numero in range(1, TOMA_TOTAL + 1):
-        if anterior is not None:
-            _esperar_levantar(sensor, anterior, limite_levantar)
-        pixeles, minucias = _capturar_toma(sensor, numero, tomas[0] if tomas else None, espera, carpeta, limite_dedo)
-        anterior = pixeles
-        tomas.append(minucias)
-    plantilla = fusionar_plantilla(tomas)
-    if plantilla is None:
-        _estado("Las cuatro tomas no alcanzaron para una plantilla.")
-        anillo_error(sensor)
-        raise RuntimeError(
-            "Las cuatro tomas no alcanzaron para una plantilla. Vuelve a registrar el centro del dedo."
-        )
-    return plantilla
-
-
-def enroll_fingerprint_to_db(sensor, espera: float = ESPERA_QUIETO, carpeta: Path | None = None) -> bytes:
-    """Cuatro tomas del centro. Devuelve la plantilla lista para BinaryField."""
-    plantilla = _enrolar(sensor, espera=espera, carpeta=carpeta)
-    blob = serializar_template(plantilla)
-    _estado(f"¡Completado! {len(plantilla)} minucias.")
-    return blob
-
-
-def capturar_minucias_en_vivo(sensor, espera: float = ESPERA_QUIETO, carpeta: Path | None = None) -> np.ndarray:
-    """Una foto del centro. Devuelve el ndarray (N, 4) para la búsqueda 1:N."""
-    destino = carpeta or CARPETA
-    _pixeles, minucias = _capturar_toma(
+def capturar_minucias_en_vivo(sensor, espera: float = ESPERA_QUIETO) -> np.ndarray:
+    """Una lectura del centro. Devuelve el ndarray (N, 4) para la búsqueda 1:N."""
+    minucias = _capturar_toma(
         sensor,
         1,
         None,
         espera,
-        destino,
         ESPERA_DEDO,
         aviso="Apoya el centro del dedo en el lector y no lo muevas.",
         numerar=False,
     )
-    _estado(f"Huella lista para identificar. Foto en {destino / 'ultimo.png'}.")
+    _estado("Huella lista para identificar.")
     return minucias
 
 

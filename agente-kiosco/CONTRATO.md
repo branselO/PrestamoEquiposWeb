@@ -22,7 +22,7 @@ Fuente de verdad de los números: `PaginaRegistro/Usuarios/hardware/contrato.py`
 |--------|------|--------|----------------|
 | `GET` | `/estado` | — | `ok`, `mensaje`, `version_agente`, `version_contrato` |
 | `POST` | `/capturar` | vacío | `ok`, `minucias` (base64), `mensaje` |
-| `POST` | `/toma` | `{"numero": 1..4, "primera": "<base64 opcional>"}` | `ok`, `numero`, `minucias`, `imagen` (PNG data URL), `mensaje` |
+| `POST` | `/toma` | `{"numero": 1..4, "primera": "<base64 opcional>"}` | `ok`, `numero`, `minucias`, `mensaje` |
 | `POST` | `/cancelar` | vacío | `ok`, `mensaje`, `cancelado: true` |
 | `OPTIONS` | cualquiera | — | preflight CORS |
 
