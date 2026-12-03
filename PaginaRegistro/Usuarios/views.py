@@ -432,6 +432,8 @@ class adminUsuariosView(UserPassesTestMixin, TemplateView):
         return self.request.user.is_authenticated and self.request.user.is_staff
 
 def perfil_usuario(request, usuario_id):
+    if not request.user.is_authenticated or not request.user.is_staff:
+        return redirect('login')
     # Buscamos al usuario en la BD
     usuario = get_object_or_404(CustomUser, id=usuario_id)
     return render(
