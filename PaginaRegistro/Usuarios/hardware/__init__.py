@@ -1,4 +1,4 @@
-"""Lector AS608 usado por registro, login y préstamos.
+"""Lector R503 usado por registro, login y préstamos.
 
 Los scripts de la carpeta siguen pudiendo ejecutarse solos. Django importa
 este paquete y usa los mismos nombres de antes. El zip del kiosco copia este
