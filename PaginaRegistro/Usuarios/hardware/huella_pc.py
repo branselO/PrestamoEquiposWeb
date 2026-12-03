@@ -1,6 +1,7 @@
 """Comparación 1:N de huellas en la computadora.
 
-El AS608 solo entrega la foto. Las minucias, el puntaje y el archivo viven aquí.
+El lector solo entrega la foto. El R503 mide 192×192 y el AS608, 256×288.
+Las minucias, el puntaje y el archivo viven aquí.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+ANCHO_R503 = 192
+ALTO_R503 = 192
 ANCHO = 256
 ALTO = 288
 UMBRAL = 55
@@ -46,6 +49,49 @@ class Registro:
     minucias: list[Minucia]
     coherencia: float
     archivo: str
+
+
+def medidas_de_crudo(crudo: bytes) -> tuple[int, int] | None:
+    """Elige el sensor por el largo de la descarga UART.
+
+    R503, 4 bits: 192×192 → 18432 bytes.
+    AS608, 4 bits: 256×288 → 36864 bytes. En 8 bits son 73728.
+    Un resto menor a un paquete de 256 bytes se ignora.
+    """
+    n = len(crudo)
+    as608 = ANCHO * ALTO
+    as608_4 = as608 // 2
+    r503_4 = (ANCHO_R503 * ALTO_R503) // 2
+    holgura = 256
+    if as608 <= n < as608 + holgura:
+        return ANCHO, ALTO
+    if as608_4 <= n < as608_4 + holgura:
+        return ANCHO, ALTO
+    if r503_4 <= n < r503_4 + holgura:
+        return ANCHO_R503, ALTO_R503
+    return None
+
+
+def medidas_de_pixeles(pixeles: bytes) -> tuple[int, int] | None:
+    """Tamaño de una foto ya expandida a 8 bits."""
+    n = len(pixeles)
+    if n == ANCHO_R503 * ALTO_R503:
+        return ANCHO_R503, ALTO_R503
+    if n == ANCHO * ALTO:
+        return ANCHO, ALTO
+    return None
+
+
+def interpretar_imagen(crudo: bytes) -> tuple[bytes, int, int] | None:
+    """Devuelve píxeles de 8 bits y el ancho y alto que corresponden al crudo."""
+    medidas = medidas_de_crudo(crudo)
+    if medidas is None:
+        return None
+    ancho, alto = medidas
+    pixeles = decodificar_imagen(crudo, ancho, alto)
+    if pixeles is None or len(pixeles) != ancho * alto:
+        return None
+    return pixeles, ancho, alto
 
 
 def decodificar_imagen(crudo: bytes, ancho: int = ANCHO, alto: int = ALTO) -> bytes | None:
@@ -310,7 +356,7 @@ def _periodo_normal(pixeles: bytes, ancho: int, alto: int, angulo: float) -> int
 
 
 def _quitar_bandas(pixeles: bytes, ancho: int, alto: int) -> bytes:
-    """Quita la franja de la lámpara, que cruza toda la fila con el mismo brillo."""
+    """Quita una franja que cruza toda la fila con el mismo brillo."""
     total = sum(pixeles) / len(pixeles)
     salida = bytearray(len(pixeles))
     for y in range(alto):

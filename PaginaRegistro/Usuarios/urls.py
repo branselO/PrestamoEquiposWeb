@@ -13,7 +13,7 @@ urlpatterns = [
     path('crear_usuario/', views.RegisterNormalUserView.as_view(), name='register_Normal'),
     path('api/entidades-por-programa/', views.entidades_por_programa, name='entidades_por_programa'),
 
-    # Rutas de la API Biométrica (Hardware AS608)
+    # Rutas de la API biométrica (lector R503 en el kiosco)
     path('api/registrar_huella/', views.api_registrar_huella, name='registrar_huella'),
     path('api/estado_sensor/', views.api_estado_sensor, name='estado_sensor'),
     

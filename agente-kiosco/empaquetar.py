@@ -36,7 +36,7 @@ MODULOS = (
 )
 
 INIT_HARDWARE_KIOSCO = '''\
-"""Lector AS608 empaquetado para el kiosco.
+"""Lector R503 empaquetado para el kiosco.
 
 La página web llama a Usuarios.hardware.agente. El índice biométrico en RAM
 sigue en el servidor.

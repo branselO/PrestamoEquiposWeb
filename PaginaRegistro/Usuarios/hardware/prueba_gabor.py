@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Prueba de minucias con Gabor, aparte del comparador de verificar_as608.py.
 
-Este módulo no contesta a 57600. El registro dice 57600, pero el reloj va
-a 14/12 y los bits salen a 67200. Adafruit lee cada paquete de un tirón;
-este adaptador parte los bytes, así que la foto se baja con el mismo lector
-que verificar_as608.py.
+El R503 contesta a 57600 y la foto es de 192×192. Un AS608 con el reloj a
+14/12 sigue en 67200: el barrido lo prueba si 57600 no responde. La foto se
+baja con el mismo lector que verificar_as608.py.
 
 Hace falta, además de requirements.txt:
 
@@ -21,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 try:
-    from .huella_pc import _quitar_bandas, decodificar_imagen, escribir_png
+    from .huella_pc import _quitar_bandas, escribir_png, interpretar_imagen
     from .verificar_as608 import (
         ALTO_IMAGEN,
         ANCHO_IMAGEN,
@@ -37,7 +36,7 @@ try:
         hex_bytes,
     )
 except ImportError:
-    from huella_pc import _quitar_bandas, decodificar_imagen, escribir_png
+    from huella_pc import _quitar_bandas, escribir_png, interpretar_imagen
     from verificar_as608 import (
         ALTO_IMAGEN,
         ANCHO_IMAGEN,
@@ -53,7 +52,7 @@ except ImportError:
         hex_bytes,
     )
 
-BAUD = 67200
+BAUD = 57600
 UMBRAL = 0.35
 MIN_COMUNES = 8
 TOMA_TOTAL = 4
@@ -80,10 +79,10 @@ def nombre_util(nombre: str) -> bool:
     return not any(caracter in nombre for caracter in '/\\:*?"<>|')
 
 
-def guardar_png(carpeta: Path, pixeles: bytes, nombre: str) -> Path:
+def guardar_png(carpeta: Path, pixeles: bytes, nombre: str, ancho: int = ANCHO_IMAGEN, alto: int = ALTO_IMAGEN) -> Path:
     carpeta.mkdir(parents=True, exist_ok=True)
     ruta = carpeta / nombre
-    escribir_png(ruta, pixeles, ANCHO_IMAGEN, ALTO_IMAGEN)
+    escribir_png(ruta, pixeles, ancho, alto)
     return ruta
 
 
@@ -122,19 +121,20 @@ def tomar_foto(
     if not crudo:
         print("No llegó la foto completa.")
         return None
-    pixeles = decodificar_imagen(crudo, ANCHO_IMAGEN, ALTO_IMAGEN)
-    if pixeles is None:
-        print(f"Llegaron {len(crudo)} bytes. No forman una foto de {ANCHO_IMAGEN}×{ALTO_IMAGEN}.")
+    foto = interpretar_imagen(crudo)
+    if foto is None:
+        print(f"Llegaron {len(crudo)} bytes. No forman una foto de 192×192 ni de 256×288.")
         return None
-    print(f"Foto de {len(crudo)} bytes.")
+    pixeles, ancho, alto = foto
+    print(f"Foto de {ancho}×{alto}, {len(crudo)} bytes.")
     if carpeta is not None:
-        ruta = guardar_png(carpeta, pixeles, "ultimo.png")
+        ruta = guardar_png(carpeta, pixeles, "ultimo.png", ancho, alto)
         print(f"Foto guardada en {ruta.resolve()}.")
         if copia:
-            copia_ruta = guardar_png(carpeta, pixeles, copia)
+            copia_ruta = guardar_png(carpeta, pixeles, copia, ancho, alto)
             print(f"Copia en {copia_ruta.resolve()}.")
-    limpio = _quitar_bandas(pixeles, ANCHO_IMAGEN, ALTO_IMAGEN)
-    imagen = np.frombuffer(limpio, dtype=np.uint8).reshape((ALTO_IMAGEN, ANCHO_IMAGEN)).copy()
+    limpio = _quitar_bandas(pixeles, ancho, alto)
+    imagen = np.frombuffer(limpio, dtype=np.uint8).reshape((alto, ancho)).copy()
     return imagen, pixeles
 
 
@@ -405,8 +405,8 @@ def afirmar_baud(sensor: AS608, baud: int) -> None:
     """Vuelve a programar la velocidad después de abrir el puerto.
 
     En Windows, bajar DTR al abrir puede dejar el adaptador en 9600 aunque
-    Python siga creyendo que está en 67200. Pasar por 9600 obliga a
-    reescribir el registro del chip.
+    Python siga creyendo que está en la velocidad pedida. Pasar por 9600
+    obliga a reescribir el registro del chip.
     """
     if getattr(sensor.serie, "baudrate", None) == baud:
         try:
@@ -434,7 +434,7 @@ def acordar_baud(
         if intento < 2:
             time.sleep(pausa)
     otros = [otro for otro in BAUDS_CONOCIDOS if otro != baud]
-    print(f"Sin respuesta a {baud}. Probando las otras velocidades del AS608.")
+    print(f"Sin respuesta a {baud}. Probando las otras velocidades del lector.")
     if avisar:
         avisar(f"Sin respuesta a {baud}. Probando otras velocidades...")
     encontrado = buscar_baud(sensor, otros, 0, timeout_barrido, anunciar=True, avisar=avisar)
@@ -454,14 +454,13 @@ def enlazar(puerto: str, baud: int) -> AS608:
         serie.close()
         if ruido:
             raise SystemExit(
-                f"Llegaron bytes en {puerto} ({hex_bytes(ruido[:24])}) y ninguno formó una trama del AS608. "
-                "Revisa el cable del TX del sensor: dos resistencias de 1 kΩ de ese nodo a GND. "
-                "En el RX del adaptador tienen que quedar unos 3.2 V."
+                f"Llegaron bytes en {puerto} ({hex_bytes(ruido[:24])}) y ninguno formó una trama del lector. "
+                "Revisa TX, RX y la tierra común. El R503 habla a 3.3 V."
             )
         raise SystemExit(
             f"{puerto} abrió y el sensor no envió nada, ni a {baud} ni en el resto de velocidades. "
             f"Cierra lo que tenga {puerto} abierto, desconecta el USB y vuelve a conectarlo. "
-            "Jumper en 3.3 V, rojo del sensor en el pin de 5 V, tierras unidas."
+            "El R503 va a 3.3 V en VCC y en TX/RX, con la tierra unida a la del adaptador."
         )
     if respuesta.datos[0] != 0x00:
         serie.close()
@@ -543,9 +542,9 @@ def menu(sensor: AS608, carpeta: Path) -> None:
 def main() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    parser = argparse.ArgumentParser(description="Prueba de minucias con Gabor sobre el AS608.")
+    parser = argparse.ArgumentParser(description="Prueba de minucias con Gabor sobre el R503.")
     parser.add_argument("--puerto", required=True, help="Por ejemplo COM4 o /dev/cu.usbserial-A5069RR4.")
-    parser.add_argument("--baud", type=int, default=BAUD, help="Velocidad real del cable. En este módulo, 67200.")
+    parser.add_argument("--baud", type=int, default=BAUD, help="Velocidad del cable. El R503 usa 57600.")
     parser.add_argument("--carpeta", type=Path, default=CARPETA)
     args = parser.parse_args()
     try:

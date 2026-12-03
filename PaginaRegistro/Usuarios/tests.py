@@ -605,6 +605,8 @@ class AgenteHuellaTests(SimpleTestCase):
         from Usuarios.hardware import agente
 
         self.agente = agente
+        self._pausa_resultado = agente.PAUSA_RESULTADO
+        agente.PAUSA_RESULTADO = 0
         self.servidor = agente.servir(0)
         self.hilo = threading.Thread(target=self.servidor.serve_forever, daemon=True)
         self.hilo.start()
@@ -614,6 +616,7 @@ class AgenteHuellaTests(SimpleTestCase):
     def tearDown(self):
         self.servidor.shutdown()
         self.servidor.server_close()
+        self.agente.PAUSA_RESULTADO = self._pausa_resultado
 
     def _post(self, ruta, datos=None):
         import urllib.error
@@ -654,6 +657,45 @@ class AgenteHuellaTests(SimpleTestCase):
         self.assertIn('mensaje', estado[1])
         self.assertEqual(estado[1]['version_agente'], self.agente.VERSION_AGENTE)
         self.assertEqual(estado[1]['version_contrato'], self.agente.VERSION_CONTRATO)
+
+    def test_successful_capture_turns_the_ring_green_and_then_off(self):
+        import numpy as np
+
+        from Usuarios.hardware.verificar_as608 import AURA_APAGADO, AURA_FIJO, COLOR_AZUL, COLOR_VERDE
+
+        sensor = Mock()
+        minucia = np.zeros((12, 4), dtype=np.float32)
+        with (
+            patch.object(self.agente, 'get_sensor', return_value=(sensor, Mock(is_open=True))),
+            patch.object(self.agente, 'capturar_minucias_en_vivo', return_value=minucia),
+        ):
+            codigo, _cuerpo, _headers = self._post('/capturar')
+
+        self.assertEqual(codigo, 200)
+        self.assertEqual(sensor.aura.call_args_list[0].args[:2], (COLOR_VERDE, AURA_FIJO))
+        self.assertEqual(sensor.aura.call_args_list[-1].args[:2], (COLOR_AZUL, AURA_APAGADO))
+
+    def test_an_intermediate_enrollment_take_asks_to_lift_the_finger(self):
+        import numpy as np
+
+        from Usuarios.hardware.verificar_as608 import AURA_APAGADO, AURA_PARPADEAR, COLOR_AZUL, COLOR_BLANCO
+
+        sensor = Mock()
+        pixeles = bytes([40]) * (256 * 288)
+        minucia = np.zeros((12, 4), dtype=np.float32)
+        with (
+            patch.object(self.agente, 'get_sensor', return_value=(sensor, Mock(is_open=True))),
+            patch.object(
+                self.agente,
+                'capturar_toma_para_pantalla',
+                return_value=(pixeles, minucia),
+            ),
+        ):
+            codigo, _cuerpo, _headers = self._post('/toma', {'numero': 1})
+
+        self.assertEqual(codigo, 200)
+        self.assertEqual(sensor.aura.call_args_list[0].args[:2], (COLOR_BLANCO, AURA_PARPADEAR))
+        self.assertEqual(sensor.aura.call_args_list[-1].args[:2], (COLOR_AZUL, AURA_APAGADO))
 
     def _get(self, ruta):
         import urllib.request
@@ -897,3 +939,188 @@ class LecturaConFiltroDeFranjasTests(SimpleTestCase):
         self.assertTrue(vistas)
         self.assertEqual(vistas[0][fila * ancho], esperado)
         self.assertNotEqual(vistas[0][fila * ancho], 255)
+
+
+class SensorR503Tests(SimpleTestCase):
+    """La descarga del R503 es 192×192 y el anillo usa el comando 0x35."""
+
+    def test_la_velocidad_preferida_es_57600(self):
+        from Usuarios.hardware import hardware as lector
+        from Usuarios.hardware.verificar_as608 import BAUDS_CONOCIDOS
+
+        anterior = lector._baud_detectado
+        lector._baud_detectado = None
+        try:
+            entorno = os.environ.copy()
+            entorno.pop("HUELLA_BAUD", None)
+            with patch.dict(os.environ, entorno, clear=True):
+                self.assertEqual(lector._baud_pedido(), 57600)
+        finally:
+            lector._baud_detectado = anterior
+        self.assertEqual(BAUDS_CONOCIDOS[0], 57600)
+        self.assertIn(67200, BAUDS_CONOCIDOS)
+
+    def test_decodifica_la_foto_del_r503_y_la_del_as608(self):
+        from Usuarios.hardware.huella_pc import interpretar_imagen
+
+        r503 = bytes([0x1A]) * (192 * 192 // 2)
+        foto = interpretar_imagen(r503)
+        self.assertIsNotNone(foto)
+        pixeles, ancho, alto = foto
+        self.assertEqual((ancho, alto), (192, 192))
+        self.assertEqual(len(pixeles), 192 * 192)
+        self.assertEqual(pixeles[0], 0x1 * 17)
+        self.assertEqual(pixeles[1], 0xA * 17)
+
+        as608 = bytes([0x1A]) * (256 * 288 // 2)
+        foto = interpretar_imagen(as608)
+        self.assertIsNotNone(foto)
+        pixeles, ancho, alto = foto
+        self.assertEqual((ancho, alto), (256, 288))
+        self.assertEqual(len(pixeles), 256 * 288)
+        self.assertEqual(pixeles[0], 0x1 * 17)
+
+        expandida = bytes([40]) * (256 * 288)
+        foto = interpretar_imagen(expandida)
+        self.assertEqual(foto[0][:1], b"\x28")
+        self.assertEqual(foto[1:], (256, 288))
+        self.assertIsNone(interpretar_imagen(b"\x00" * 20000))
+
+    def test_la_descarga_incompleta_no_se_acepta_como_r503(self):
+        from Usuarios.hardware.verificar_as608 import ACK, AS608, PAQUETE_DATOS, construir_paquete
+
+        ack = construir_paquete(ACK, bytes([0x00]))
+        datos = construir_paquete(PAQUETE_DATOS, b"\xAB" * 128)
+        sensor = AS608(_SerieScript([ack + datos]))
+        codigo, crudo = sensor.bajar_imagen(0.2)
+        self.assertEqual(codigo, 0x00)
+        self.assertIsNone(crudo)
+
+    def test_baja_una_foto_completa_de_192_por_192(self):
+        from Usuarios.hardware.huella_pc import interpretar_imagen
+        from Usuarios.hardware.verificar_as608 import (
+            ACK,
+            AS608,
+            PAQUETE_DATOS,
+            PAQUETE_FIN,
+            construir_paquete,
+        )
+
+        imagen = bytes([index % 256 for index in range(192 * 192 // 2)])
+        paquetes = [construir_paquete(ACK, bytes([0x00]))]
+        for inicio in range(0, len(imagen), 128):
+            bloque = imagen[inicio : inicio + 128]
+            tipo = PAQUETE_FIN if inicio + 128 >= len(imagen) else PAQUETE_DATOS
+            paquetes.append(construir_paquete(tipo, bloque))
+        sensor = AS608(_SerieScript([b"".join(paquetes)]))
+        codigo, crudo = sensor.bajar_imagen(1.0)
+        self.assertEqual(codigo, 0x00)
+        self.assertEqual(crudo, imagen)
+        pixeles, ancho, alto = interpretar_imagen(crudo)
+        self.assertEqual((ancho, alto), (192, 192))
+        self.assertEqual(len(pixeles), 192 * 192)
+
+    def test_el_comando_del_anillo_lleva_modo_velocidad_color_y_ciclos(self):
+        from Usuarios.hardware.verificar_as608 import (
+            ACK,
+            AS608,
+            AURA_LED,
+            AURA_RESPIRAR,
+            COLOR_AZUL,
+            construir_paquete,
+        )
+
+        serie = _SerieScript([construir_paquete(ACK, bytes([0x00]))])
+        sensor = AS608(serie)
+        self.assertTrue(sensor.aura(COLOR_AZUL, AURA_RESPIRAR, 0x80, 0, timeout=0.3))
+        self.assertIn(
+            bytes([AURA_LED, AURA_RESPIRAR, 0x80, COLOR_AZUL, 0x00]),
+            bytes(serie.escrito),
+        )
+
+    def test_un_modulo_sin_anillo_no_vuelve_a_esperar(self):
+        import time
+
+        from Usuarios.hardware.verificar_as608 import AS608, AURA_RESPIRAR, COLOR_AZUL
+
+        sensor = AS608(_SerieScript([]))
+        inicio = time.monotonic()
+        self.assertFalse(sensor.aura(COLOR_AZUL, AURA_RESPIRAR, timeout=0.05))
+        self.assertGreaterEqual(time.monotonic() - inicio, 0.04)
+        self.assertTrue(sensor._sin_aura)
+        inicio = time.monotonic()
+        self.assertFalse(sensor.aura(COLOR_AZUL, AURA_RESPIRAR, timeout=0.05))
+        self.assertLess(time.monotonic() - inicio, 0.04)
+
+    def test_la_secuencia_del_anillo_sigue_la_captura(self):
+        from Usuarios.hardware.hardware import (
+            anillo_error,
+            anillo_esperando,
+            anillo_exito,
+            anillo_foto,
+            anillo_levantar,
+            anillo_toma_ok,
+            apagar_led_sensor,
+        )
+        from Usuarios.hardware.verificar_as608 import (
+            AURA_APAGADO,
+            AURA_FIJO,
+            AURA_PARPADEAR,
+            AURA_RESPIRAR,
+            COLOR_AMARILLO,
+            COLOR_AZUL,
+            COLOR_BLANCO,
+            COLOR_ROJO,
+            COLOR_VERDE,
+        )
+
+        sensor = Mock()
+        anillo_esperando(sensor)
+        anillo_foto(sensor)
+        anillo_toma_ok(sensor)
+        anillo_levantar(sensor)
+        anillo_exito(sensor)
+        anillo_error(sensor)
+        apagar_led_sensor(sensor)
+        self.assertEqual(
+            [llamada.args[:2] for llamada in sensor.aura.call_args_list],
+            [
+                (COLOR_AZUL, AURA_RESPIRAR),
+                (COLOR_AMARILLO, AURA_FIJO),
+                (COLOR_VERDE, AURA_PARPADEAR),
+                (COLOR_BLANCO, AURA_PARPADEAR),
+                (COLOR_VERDE, AURA_FIJO),
+                (COLOR_ROJO, AURA_PARPADEAR),
+                (COLOR_AZUL, AURA_APAGADO),
+            ],
+        )
+        self.assertEqual(sensor.aura.call_args_list[2].args[3], 1)
+        apagar_led_sensor(object())
+
+
+class _SerieScript:
+    def __init__(self, lecturas):
+        self.lecturas = list(lecturas)
+        self.escrito = bytearray()
+        self.baudrate = 57600
+
+    def write(self, datos):
+        self.escrito += bytes(datos)
+        return len(datos)
+
+    def flush(self):
+        return None
+
+    def reset_input_buffer(self):
+        return None
+
+    def read(self, n=1):
+        if not self.lecturas:
+            return b""
+        return self.lecturas.pop(0)
+
+    @property
+    def in_waiting(self):
+        if not self.lecturas:
+            return 0
+        return len(self.lecturas[0])

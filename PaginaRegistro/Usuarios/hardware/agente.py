@@ -1,6 +1,6 @@
 """Agente del lector, uno por kiosco.
 
-Lee el AS608 de esta computadora y devuelve las minucias. Django, en el
+Lee el R503 de esta computadora y devuelve las minucias. Django, en el
 servidor, identifica o guarda. No abre el puerto serie.
 
 En un kiosco empaquetado:
@@ -21,13 +21,18 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 try:
     from .contrato import VERSION_AGENTE, VERSION_CONTRATO
     from .hardware import (
+        TOMA_TOTAL,
         LecturaCancelada,
+        anillo_error,
+        anillo_exito,
+        anillo_levantar,
         apagar_led_sensor,
         capturar_minucias_en_vivo,
         capturar_toma_para_pantalla,
@@ -42,7 +47,11 @@ try:
 except ImportError:
     from contrato import VERSION_AGENTE, VERSION_CONTRATO
     from hardware import (
+        TOMA_TOTAL,
         LecturaCancelada,
+        anillo_error,
+        anillo_exito,
+        anillo_levantar,
         apagar_led_sensor,
         capturar_minucias_en_vivo,
         capturar_toma_para_pantalla,
@@ -56,6 +65,9 @@ except ImportError:
     )
 
 import base64
+
+# El anillo se queda en el color de resultado este rato, y después se apaga.
+PAUSA_RESULTADO = 0.55
 
 _candado = threading.Lock()
 _cancelar = threading.Event()
@@ -83,6 +95,24 @@ def _tomar_candado():
     return _candado.acquire(timeout=1.5)
 
 
+def _color_final(sensor, cuerpo) -> None:
+    """Verde al terminar. Blanco si todavía faltan tomas y hay que levantar el dedo."""
+    numero = cuerpo.get("numero") if isinstance(cuerpo, dict) else None
+    if numero is not None and numero < TOMA_TOTAL:
+        anillo_levantar(sensor)
+    else:
+        anillo_exito(sensor)
+
+
+def _mostrar_resultado(sensor, cuerpo, exito: bool) -> None:
+    if exito:
+        _color_final(sensor, cuerpo)
+    else:
+        anillo_error(sensor)
+    if PAUSA_RESULTADO > 0:
+        time.sleep(PAUSA_RESULTADO)
+
+
 def _con_lector(operacion):
     if not _tomar_candado():
         return 409, {"ok": False, "mensaje": _OCUPADO}
@@ -91,11 +121,16 @@ def _con_lector(operacion):
     try:
         publicar_estado("Buscando el lector USB. En cuanto esté listo, apoya el centro del dedo.")
         sensor, uart = get_sensor()
-        return operacion(sensor)
+        codigo, cuerpo = operacion(sensor)
+        if codigo == 200:
+            _mostrar_resultado(sensor, cuerpo, True)
+        return codigo, cuerpo
     except LecturaCancelada:
         publicar_estado(_CANCELADO)
         return 499, {"ok": False, "mensaje": _CANCELADO, "cancelado": True}
     except (OSError, RuntimeError) as error:
+        if sensor is not None:
+            _mostrar_resultado(sensor, None, False)
         publicar_estado("No se pudo usar el lector. Revisa el USB y vuelve a intentar.")
         return 400, {"ok": False, "mensaje": str(error)}
     finally:

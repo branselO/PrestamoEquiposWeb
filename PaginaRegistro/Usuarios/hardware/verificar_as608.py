@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Habla con un AS608 conectado por adaptador TTL-USB.
+"""Habla con un lector de huella conectado por adaptador TTL-USB.
 
 El módulo se usa como escáner: baja la foto y la comparación 1:N se hace
-en esta computadora. También puede comprobar solo el enlace UART.
+en esta computadora. El R503 (192×192, anillo de color) y el AS608
+(256×288) comparten este protocolo. También puede comprobar solo el enlace UART.
 """
 
 from __future__ import annotations
@@ -21,7 +22,8 @@ try:
         borrar_registro,
         buscar_mejor,
         cargar_registros,
-        decodificar_imagen,
+        interpretar_imagen,
+        medidas_de_crudo,
         guardar_analisis,
         guardar_vista,
     )
@@ -32,7 +34,8 @@ except ImportError:
         borrar_registro,
         buscar_mejor,
         cargar_registros,
-        decodificar_imagen,
+        interpretar_imagen,
+        medidas_de_crudo,
         guardar_analisis,
         guardar_vista,
     )
@@ -40,9 +43,9 @@ except ImportError:
 CABECERA = b"\xEF\x01"
 DIRECCION_FABRICA = 0xFFFFFFFF
 BAUD_FABRICA = 57600
-# 67200 es la velocidad de este módulo cuando el registro dice 57600 (reloj 14/12).
-# 9600 aparece cuando Windows reinicia el CP210x. El barrido las prueba todas.
-BAUDS_CONOCIDOS = (67200, 57600, 9600, 115200, 38400, 19200, 48000, 28800, 76800, 86400, 96000, 105600)
+# El R503 sale de fábrica a 57600. 67200 queda por el AS608 cuyo registro dice
+# 57600 y el reloj va a 14/12. 9600 aparece cuando Windows reinicia el CP210x.
+BAUDS_CONOCIDOS = (57600, 67200, 9600, 115200, 38400, 19200, 48000, 28800, 76800, 86400, 96000, 105600)
 
 COMANDO = 0x01
 ACK = 0x07
@@ -62,6 +65,18 @@ SUBIR_IMAGEN = 0x0A
 SUBIR_CARACTER = 0x08
 BAJAR_CARACTER = 0x09
 COMPARAR = 0x03
+AURA_LED = 0x35
+COLOR_ROJO = 0x01
+COLOR_AZUL = 0x02
+COLOR_MORADO = 0x03
+COLOR_VERDE = 0x04
+COLOR_AMARILLO = 0x05
+COLOR_CIAN = 0x06
+COLOR_BLANCO = 0x07
+AURA_RESPIRAR = 0x01
+AURA_PARPADEAR = 0x02
+AURA_FIJO = 0x03
+AURA_APAGADO = 0x04
 PAQUETE_DATOS = 0x02
 PAQUETE_FIN = 0x08
 MAGIC_VACIO = b"AS608VACIO1"
@@ -106,7 +121,7 @@ class SinRespuesta(Exception):
 
 class RespuestaInvalida(Exception):
     def __init__(self, crudo: bytes) -> None:
-        super().__init__("la trama no es un acuse del AS608")
+        super().__init__("la trama no es un acuse del lector")
         self.crudo = crudo
 
 
@@ -177,6 +192,7 @@ class AS608:
         self.ultimo_ruido = b""
         self.checksums_malos = 0
         self.pendiente = bytearray()
+        self._sin_aura = False
 
     def vaciar_entrada(self) -> None:
         self.pendiente.clear()
@@ -207,6 +223,22 @@ class AS608:
         if respuesta.tipo != ACK or not respuesta.datos:
             raise RespuestaInvalida(respuesta.crudo)
         return respuesta
+
+    def aura(self, color: int, modo: int, velocidad: int = 0x80, ciclos: int = 0, timeout: float = 0.4) -> bool:
+        """Anillo del R503. Comando 0x35: modo, velocidad, color, ciclos.
+
+        Si el módulo no entiende el comando, las llamadas siguientes no esperan.
+        Un color rechazado no apaga el resto del anillo.
+        """
+        if self._sin_aura:
+            return False
+        datos = bytes([modo & 0xFF, velocidad & 0xFF, color & 0xFF, ciclos & 0xFF])
+        try:
+            respuesta = self.comando(AURA_LED, datos, timeout=timeout)
+        except (SinRespuesta, RespuestaInvalida):
+            self._sin_aura = True
+            return False
+        return bool(respuesta.datos) and respuesta.datos[0] == 0x00
 
     def leer_paquete(self, timeout: float) -> Paquete | None:
         limite = time.monotonic() + timeout
@@ -240,7 +272,7 @@ class AS608:
             paquete = self.leer_paquete(min(0.6, max(0.05, limite - time.monotonic())))
             if paquete is None:
                 crudo = b"".join(partes)
-                if len(crudo) >= (ANCHO_IMAGEN * ALTO_IMAGEN) // 2:
+                if medidas_de_crudo(crudo):
                     return 0x00, crudo
                 return 0x00, None
             if paquete.tipo in (PAQUETE_DATOS, PAQUETE_FIN):
@@ -248,7 +280,7 @@ class AS608:
                 if paquete.tipo == PAQUETE_FIN:
                     return 0x00, b"".join(partes)
         crudo = b"".join(partes)
-        if len(crudo) >= (ANCHO_IMAGEN * ALTO_IMAGEN) // 2:
+        if medidas_de_crudo(crudo):
             return 0x00, crudo
         return 0x00, None
 
@@ -1108,7 +1140,7 @@ def escanear_dedo(
     print("[4] Escanear")
     print("  Una sola foto. Apoya el dedo y no lo muevas.")
     print(f"  La imagen queda en {carpeta / 'ultimo.png'}.")
-    print("  Si el LED azul quedó encendido desde que conectaste el 5 V, es la lámpara del módulo.")
+    sensor.aura(COLOR_AZUL, AURA_RESPIRAR)
     if espera >= 5:
         print("  Esperando 3 segundos para que lo apoyes.")
         time.sleep(3)
@@ -1139,20 +1171,21 @@ def escanear_dedo(
                 print(f"  Descarga 0x{codigo_bajada:02X}: {describir_codigo(codigo_bajada)}")
             time.sleep(pausa)
             continue
-        pixeles = decodificar_imagen(crudo, ANCHO_IMAGEN, ALTO_IMAGEN)
-        if pixeles is None:
+        foto = interpretar_imagen(crudo)
+        if foto is None:
             fallo_descarga = True
             print(
                 f"  Llegaron {len(crudo)} bytes. "
-                f"No forman una foto de {ANCHO_IMAGEN}×{ALTO_IMAGEN}."
+                "No forman una foto de 192×192 ni de 256×288."
             )
             time.sleep(pausa)
             continue
-        print(f"  Foto de {len(crudo)} bytes.")
-        ruta = guardar_vista(carpeta, pixeles, ANCHO_IMAGEN, ALTO_IMAGEN)
+        pixeles, ancho, alto = foto
+        print(f"  Foto de {ancho}×{alto}, {len(crudo)} bytes.")
+        ruta = guardar_vista(carpeta, pixeles, ancho, alto)
         informe.vista = str(ruta)
         print(f"  Foto guardada en {ruta}.")
-        analisis = analizar(pixeles, ANCHO_IMAGEN, ALTO_IMAGEN)
+        analisis = analizar(pixeles, ancho, alto)
         print(f"  Minucias: {len(analisis.minucias)}, coherencia: {analisis.coherencia:.2f}")
         if not analisis.util:
             vio_mala = True
@@ -1163,7 +1196,9 @@ def escanear_dedo(
                 print("  No hay crestas claras. Seca el dedo y cubre el cristal.")
             print("  Para otra foto, vuelve a correr el comando con el dedo ya apoyado.")
             break
+        sensor.aura(COLOR_VERDE, AURA_FIJO)
         return analisis
+    sensor.aura(COLOR_ROJO, AURA_PARPADEAR, 0xFF, 3)
     if vio_rejilla:
         informe.captura = "rejilla"
     elif fallo_descarga and not vio_mala:
@@ -1264,7 +1299,7 @@ def verificar(
     if encontrado is None and len(candidatos) > 1:
         ruido_inicial = sensor.ultimo_ruido
         checksums_iniciales = sensor.checksums_malos
-        print("  Sin respuesta en el baud indicado. Barro los baud habituales del AS608.")
+        print("  Sin respuesta en el baud indicado. Barro las velocidades habituales del lector.")
         encontrado = buscar_baud(
             sensor,
             candidatos[1:],
@@ -1379,7 +1414,6 @@ def verificar(
         instrucciones = (
             "Apoya el dedo y no lo muevas. Hago dos fotos; solo acepto si coinciden "
             f"con puntaje de {PUNTAJE_MINIMO} o más.",
-            "Si el LED azul quedó encendido desde que conectaste el 5 V, es la lámpara del módulo.",
         )
     resultado = capturar_dedo_estable(
         sensor,
@@ -1423,8 +1457,8 @@ def verificar(
 def texto_diagnostico(informe: Informe) -> str:
     if informe.enlace == "sin_respuesta":
         return (
-            "No llegó ninguna respuesta del AS608. El puerto abre, pero el módulo no contesta. "
-            "Deja el jumper en 3.3 V y alimenta el rojo desde el pin de 5 V, con GND común. "
+            "No llegó ninguna respuesta del lector. El puerto abre, pero el módulo no contesta. "
+            "El R503 va a 3.3 V en VCC, TX y RX, con la tierra unida a la del adaptador. "
             "El TX del adaptador va directo al RX del sensor. "
             "Si el TX del sensor en reposo mide cerca de 5 V, no lo conectes directo al RX del adaptador: "
             "ese pin está en 3.3 V. Intercala un divisor, 1 kΩ desde el TX del sensor hasta el RX del "
@@ -1441,7 +1475,7 @@ def texto_diagnostico(informe: Informe) -> str:
     if informe.enlace == "checksum":
         return (
             "Llegó la cabecera EF 01, pero el checksum no cuadra. El baud es el indicado y la señal "
-            "está corrupta: nivel lógico al límite, o el 5 V se cae cuando el sensor intenta trabajar."
+            "está corrupta: nivel lógico al límite, o la alimentación se cae cuando el sensor intenta trabajar."
         )
     if informe.enlace == "password":
         if informe.codigo_password == 0x13:
@@ -1467,8 +1501,7 @@ def texto_diagnostico(informe: Informe) -> str:
         return (
             "El cristal vacío a veces fabrica minucias. Si las dos fotos no coinciden, "
             f"o coinciden con un puntaje menor de {PUNTAJE_MINIMO}, no es un dedo. "
-            f"Un dedo quieto suele pasar de {PUNTAJE_MINIMO}. "
-            "Si el LED azul está encendido desde que conectas el 5 V, es la lámpara del módulo."
+            f"Un dedo quieto suele pasar de {PUNTAJE_MINIMO}."
         )
     if informe.captura == "distinta":
         return (
@@ -1528,28 +1561,24 @@ def texto_diagnostico(informe: Informe) -> str:
     if informe.captura == "sin_dedo":
         return (
             "El enlace está bien y GenImg responde 0x02, que significa que no ve un dedo. "
-            "Si el dedo estaba puesto y el LED azul no encendió, al sensor le falta alimentación: "
-            "necesita entre 3.6 V y 6 V, y cerca de 150 mA al tomar la imagen. "
-            "El pin de 3.3 V del adaptador no alcanza. Deja TX y RX en 3.3 V y alimenta el rojo con 5 V."
+            "Apoya la yema en el centro. El R503 se alimenta a 3.3 V, con TX, RX y tierra comunes."
         )
     if informe.captura == "timeout":
         return (
             "Los primeros comandos contestaron, pero al pedir la imagen el módulo dejó de responder. "
-            "El LED azul pide un pico de corriente y la alimentación se está cayendo. "
-            "Usa el pin de 5 V, no el de 3.3 V, con una fuente que sostenga al menos 150 mA, y GND común."
+            "Revisa que la alimentación de 3.3 V se sostenga y que la tierra sea común."
         )
     if informe.captura == "falla_imagen":
         return (
-            "El UART funciona, pero la captura no sirvió. Limpia el cristal y cubre toda la ventana. "
-            "Si el LED azul no enciende durante GenImg, el módulo sigue corto de alimentación."
+            "El UART funciona, pero la captura no sirvió. Limpia el cristal y cubre toda la ventana."
         )
     if informe.captura == "calidad":
         return (
-            "La imagen se tomó, pero no salieron minucias fiables. El adaptador y el óptico sí respondieron. "
+            "La imagen se tomó, pero no salieron minucias fiables. El adaptador y el lector sí respondieron. "
             "Seca el dedo y apóyalo plano, cubriendo el cristal."
         )
     if informe.captura == "ok":
-        return "El adaptador y el AS608 se comunican, y la captura de la huella funcionó."
+        return "El adaptador y el lector se comunican, y la captura de la huella funcionó."
     return "La prueba no pudo clasificar el resultado. Vuelve a correrla con --verbose."
 
 
@@ -1681,7 +1710,7 @@ def abrir_puerto(serial, nombre: str, baud: int):
 
 def parser_argumentos() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Verifica, guarda o reconoce huellas en un AS608 con adaptador TTL-USB.",
+        description="Verifica, guarda o reconoce huellas en un R503 o AS608 con adaptador TTL-USB.",
         epilog=(
             "Códigos de salida: 0 el sensor respondió y la operación funcionó, "
             "1 no hay comunicación, 2 hay comunicación pero la captura o el guardado falló, "
@@ -1817,10 +1846,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         modo = "verificar"
     titulos = {
-        "guardar": "AS608 — escanear y guardar en la computadora",
-        "reconocer": "AS608 — reconocer en la computadora",
-        "listar": "AS608 — huellas en la computadora",
-        "borrar": "AS608 — borrar huella de la computadora",
+        "guardar": "Lector — escanear y guardar en la computadora",
+        "reconocer": "Lector — reconocer en la computadora",
+        "listar": "Lector — huellas en la computadora",
+        "borrar": "Lector — borrar huella de la computadora",
     }
 
     nombre = args.puerto or elegir_puerto(puertos)
@@ -1830,7 +1859,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Indica el adaptador con --puerto.")
         return 3
 
-    print(titulos.get(modo, "AS608 — verificación con adaptador TTL-USB"))
+    print(titulos.get(modo, "Lector — verificación con adaptador TTL-USB"))
     print(f"Puerto: {nombre}")
     print(f"Baud inicial: {args.baud}  8N1  sin control de flujo")
     print()
