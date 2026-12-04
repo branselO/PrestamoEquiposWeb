@@ -1,9 +1,13 @@
 """Agente del lector, uno por kiosco.
 
-Lee el AS608 de esta computadora y devuelve las minucias. Django, en el
+Lee el R503 de esta computadora y devuelve las minucias. Django, en el
 servidor, identifica o guarda. No abre el puerto serie.
 
-Desde la carpeta PaginaRegistro:
+En un kiosco empaquetado:
+
+    python arrancar.py
+
+Desde la carpeta PaginaRegistro (desarrollo):
 
     python -m Usuarios.hardware.agente
 
@@ -17,53 +21,114 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 try:
+    from .contrato import VERSION_AGENTE, VERSION_CONTRATO
     from .hardware import (
+        TOMA_TOTAL,
+        LecturaCancelada,
+        anillo_error,
+        anillo_exito,
+        anillo_levantar,
         apagar_led_sensor,
         capturar_minucias_en_vivo,
         capturar_toma_para_pantalla,
+        configurar_cancelacion,
         estado_sensor,
         get_sensor,
         minucias_desde_texto,
-        png_data_url,
         publicar_estado,
         serializar_template,
     )
 except ImportError:
+    from contrato import VERSION_AGENTE, VERSION_CONTRATO
     from hardware import (
+        TOMA_TOTAL,
+        LecturaCancelada,
+        anillo_error,
+        anillo_exito,
+        anillo_levantar,
         apagar_led_sensor,
         capturar_minucias_en_vivo,
         capturar_toma_para_pantalla,
+        configurar_cancelacion,
         estado_sensor,
         get_sensor,
         minucias_desde_texto,
-        png_data_url,
         publicar_estado,
         serializar_template,
     )
 
 import base64
 
+# El anillo se queda en el color de resultado este rato, y después se apaga.
+PAUSA_RESULTADO = 0.55
+
 _candado = threading.Lock()
+_cancelar = threading.Event()
 _OCUPADO = "El lector está ocupado. Espera a que termine la lectura en curso."
+_CANCELADO = "Lectura cancelada."
+
+configurar_cancelacion(_cancelar.is_set)
 
 
 def _minucias_b64(matriz) -> str:
     return base64.b64encode(serializar_template(matriz)).decode("ascii")
 
 
+def pedir_cancelar() -> None:
+    """La página abortó: suelta el candado cuando el bucle note la bandera."""
+    _cancelar.set()
+    publicar_estado(_CANCELADO)
+
+
+def _tomar_candado():
+    if _candado.acquire(blocking=False):
+        return True
+    # Una captura nueva pide a la anterior que suelte el lector.
+    _cancelar.set()
+    return _candado.acquire(timeout=1.5)
+
+
+def _color_final(sensor, cuerpo) -> None:
+    """Verde al terminar. Blanco si todavía faltan tomas y hay que levantar el dedo."""
+    numero = cuerpo.get("numero") if isinstance(cuerpo, dict) else None
+    if numero is not None and numero < TOMA_TOTAL:
+        anillo_levantar(sensor)
+    else:
+        anillo_exito(sensor)
+
+
+def _mostrar_resultado(sensor, cuerpo, exito: bool) -> None:
+    if exito:
+        _color_final(sensor, cuerpo)
+    else:
+        anillo_error(sensor)
+    if PAUSA_RESULTADO > 0:
+        time.sleep(PAUSA_RESULTADO)
+
+
 def _con_lector(operacion):
-    if not _candado.acquire(blocking=False):
+    if not _tomar_candado():
         return 409, {"ok": False, "mensaje": _OCUPADO}
+    _cancelar.clear()
     sensor = uart = None
     try:
         publicar_estado("Buscando el lector USB. En cuanto esté listo, apoya el centro del dedo.")
         sensor, uart = get_sensor()
-        return operacion(sensor)
+        codigo, cuerpo = operacion(sensor)
+        if codigo == 200:
+            _mostrar_resultado(sensor, cuerpo, True)
+        return codigo, cuerpo
+    except LecturaCancelada:
+        publicar_estado(_CANCELADO)
+        return 499, {"ok": False, "mensaje": _CANCELADO, "cancelado": True}
     except (OSError, RuntimeError) as error:
+        if sensor is not None:
+            _mostrar_resultado(sensor, None, False)
         publicar_estado("No se pudo usar el lector. Revisa el USB y vuelve a intentar.")
         return 400, {"ok": False, "mensaje": str(error)}
     finally:
@@ -71,6 +136,7 @@ def _con_lector(operacion):
             apagar_led_sensor(sensor)
         if uart is not None and getattr(uart, "is_open", False):
             uart.close()
+        _cancelar.clear()
         _candado.release()
 
 
@@ -103,12 +169,11 @@ def capturar_una_toma(datos):
             return 400, {"ok": False, "mensaje": str(error)}
 
     def operacion(sensor):
-        pixeles, minucias = capturar_toma_para_pantalla(sensor, numero, primera)
+        minucias = capturar_toma_para_pantalla(sensor, numero, primera)
         return 200, {
             "ok": True,
             "numero": numero,
             "minucias": _minucias_b64(minucias),
-            "imagen": png_data_url(pixeles),
             "mensaje": estado_sensor(),
         }
 
@@ -146,7 +211,15 @@ class Manejador(BaseHTTPRequestHandler):
         if ruta != "/estado":
             self._json(404, {"ok": False, "mensaje": "Ruta desconocida."})
             return
-        self._json(200, {"ok": True, "mensaje": estado_sensor()})
+        self._json(
+            200,
+            {
+                "ok": True,
+                "mensaje": estado_sensor(),
+                "version_agente": VERSION_AGENTE,
+                "version_contrato": VERSION_CONTRATO,
+            },
+        )
 
     def _datos(self):
         try:
@@ -167,6 +240,10 @@ class Manejador(BaseHTTPRequestHandler):
     def do_POST(self):
         ruta = urlparse(self.path).path
         datos = self._datos()
+        if ruta == "/cancelar":
+            pedir_cancelar()
+            self._json(200, {"ok": True, "mensaje": _CANCELADO, "cancelado": True})
+            return
         if ruta == "/capturar":
             codigo, cuerpo = capturar_identificacion()
         elif ruta == "/toma":
@@ -176,7 +253,11 @@ class Manejador(BaseHTTPRequestHandler):
                 codigo, cuerpo = capturar_una_toma(datos)
         else:
             codigo, cuerpo = 404, {"ok": False, "mensaje": "Ruta desconocida."}
-        self._json(codigo, cuerpo)
+        try:
+            self._json(codigo, cuerpo)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            # El navegador ya abortó el fetch al cancelar o al salir de la página.
+            return
 
 
 def servir(puerto: int = 0):

@@ -16,7 +16,7 @@
         </div>
         <header class="mb-5 text-center">
             <h2 class="text-2xl font-bold tracking-tight">Registro de huella</h2>
-            <p class="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">Son cuatro fotos del centro del mismo dedo. Después de cada una verás la imagen y pulsas Continuar.</p>
+            <p class="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">Son cuatro lecturas del centro del mismo dedo. Después de cada una levanta el dedo y pulsa Continuar.</p>
         </header>
 
         <ol id="pasos" class="mb-4 grid grid-cols-4 gap-2" aria-label="Tomas de la huella">
@@ -26,11 +26,6 @@
             <li data-paso="4" class="rounded-xl border border-slate-200 px-2 py-2 text-center text-xs font-semibold text-slate-500 dark:border-slate-700 dark:text-slate-400">Toma 4</li>
         </ol>
 
-        <figure class="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950">
-            <img id="captura" alt="Foto de la toma actual" class="mx-auto hidden h-64 w-auto bg-white object-contain">
-            <figcaption id="captura-vacia" class="px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">La foto de cada toma aparece aquí.</figcaption>
-        </figure>
-
         {% csrf_token %}
 
         <button id="btn-scan" type="button" class="btn btn-primary btn-block mt-4" onclick="iniciarEscaneo()">
@@ -38,7 +33,7 @@
         </button>
         <button id="btn-reiniciar" type="button" class="mt-3 hidden w-full text-sm font-semibold text-slate-500 transition-colors hover:text-unam-600 dark:text-slate-400 dark:hover:text-gold-300" onclick="reiniciarRegistro()">Empezar de nuevo</button>
 
-        <div id="status-message" class="status-box info">Apoya el centro del dedo cuando lo pida la pantalla. La foto sale en cuanto queda quieto.</div>
+        <div id="status-message" class="status-box info">Apoya el centro del dedo cuando lo pida la pantalla. El anillo cambia de color cuando la lectura queda lista.</div>
     </div>
 
     {% include 'Usuarios/_agente_huella.html' %}
@@ -60,18 +55,6 @@
                     item.className = base + 'border-slate-200 text-slate-500 dark:border-slate-700 dark:text-slate-400';
                 }
             });
-        }
-
-        function mostrarFoto(imagen, toma) {
-            const foto = document.getElementById('captura');
-            const vacio = document.getElementById('captura-vacia');
-            if (!imagen) {
-                return;
-            }
-            foto.src = imagen;
-            foto.alt = toma ? 'Foto de la toma ' + toma : 'Foto de la toma actual';
-            foto.classList.remove('hidden');
-            vacio.classList.add('hidden');
         }
 
         function textoBoton() {
@@ -119,8 +102,7 @@
                     },
                     body: JSON.stringify({
                         accion: 'guardar',
-                        minucias: captura.minucias,
-                        imagen: captura.imagen
+                        minucias: captura.minucias
                     })
                 }).then(response => response.json().then(data => {
                     if (data && data.toma === 1 && data.status === 'captura') {
@@ -132,7 +114,6 @@
             .then((data) => {
                 capturando = false;
                 document.getElementById('btn-reiniciar').disabled = false;
-                mostrarFoto(data.imagen, data.toma);
                 if (data.reiniciar) {
                     tomasListas = 0;
                     primeraToma = '';
@@ -154,7 +135,7 @@
                 }
                 if (data.status === 'captura') {
                     statusBox.className = 'status-box info';
-                    statusBox.innerText = 'Toma ' + data.toma + ' de ' + data.total + ' lista. Revisa la foto y pulsa Continuar.';
+                    statusBox.innerText = 'Toma ' + data.toma + ' de ' + data.total + ' lista. Levanta el dedo y pulsa Continuar.';
                     btn.disabled = false;
                     btnText.innerText = 'Continuar';
                     document.getElementById('btn-reiniciar').classList.remove('hidden');
@@ -172,37 +153,44 @@
                 detener();
                 capturando = false;
                 document.getElementById('btn-reiniciar').disabled = false;
-                statusBox.className = 'status-box error';
-                statusBox.innerText = (error && error.delAgente && error.message)
-                    || 'No hubo respuesta. Revisa que el agente del lector esté encendido.';
+                if (error && error.cancelado) {
+                    statusBox.className = 'status-box info';
+                    statusBox.innerText = 'Lectura cancelada. Puedes capturar otra vez.';
+                } else {
+                    statusBox.className = 'status-box error';
+                    statusBox.innerText = (error && error.delAgente && error.message)
+                        || 'No hubo respuesta. Revisa que el agente del lector esté encendido.';
+                }
                 btn.disabled = false;
                 btnText.innerText = textoBoton();
             });
         }
 
-        function reiniciarRegistro() {
-            if (capturando) {
-                return;
-            }
-            const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]').value;
-            const statusBox = document.getElementById('status-message');
-            fetch("{% url 'registrar_huella' %}", {
+        function limpiarTomasEnServidor(opciones) {
+            const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]');
+            return fetch("{% url 'registrar_huella' %}", {
                 method: 'POST',
                 headers: {
-                    'X-CSRFToken': csrfToken,
+                    'X-CSRFToken': csrfToken ? csrfToken.value : '',
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ accion: 'reiniciar' })
-            })
+                body: JSON.stringify({ accion: 'reiniciar' }),
+                keepalive: !!(opciones && opciones.keepalive)
+            });
+        }
+
+        function reiniciarRegistro() {
+            if (capturando) {
+                window.cancelarLecturaKiosco();
+                capturando = false;
+            }
+            const statusBox = document.getElementById('status-message');
+            limpiarTomasEnServidor()
             .then(response => response.json())
             .then((data) => {
                 tomasListas = 0;
                 primeraToma = '';
                 pintarPasos(0);
-                const foto = document.getElementById('captura');
-                foto.removeAttribute('src');
-                foto.classList.add('hidden');
-                document.getElementById('captura-vacia').classList.remove('hidden');
                 document.getElementById('btn-reiniciar').classList.add('hidden');
                 document.getElementById('btn-scan').disabled = false;
                 document.getElementById('btn-text').innerText = 'Capturar toma 1';
@@ -214,6 +202,14 @@
                 statusBox.innerText = 'No se pudo reiniciar el registro.';
             });
         }
+
+        // Regresar / cerrar / recargar: no dejes tomas a medias para el siguiente intento.
+        window.addEventListener('pagehide', function () {
+            window.cancelarLecturaKiosco();
+            try {
+                limpiarTomasEnServidor({ keepalive: true }).catch(function () {});
+            } catch (_error) {}
+        });
     </script>
 </body>
 </html>

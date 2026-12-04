@@ -3,13 +3,16 @@ import json
 import zlib
 
 from django.shortcuts import render, redirect
-from django.urls import reverse
-from django.views.generic import CreateView, TemplateView
+from django.urls import reverse, reverse_lazy
+from django.views.generic import CreateView, TemplateView, UpdateView
 from django.contrib.auth.mixins import UserPassesTestMixin
 from django.contrib.auth.views import LoginView
 from django.contrib.auth import login
+from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
+from django.views.decorators.http import require_POST
 
+from .correos import ASUNTO_PERFIL_DEFAULT, enviar_correo_perfil
 from .forms import EmailLoginForm, StaffSignUpForm, NormalUserCreationForm
 from .models import CustomUser, EntidadAcademica, Programa
 from .hardware import (
@@ -86,6 +89,7 @@ class SignUpView(CreateView):
             form,
             is_staff=True,
         )
+        _limpiar_tomas(self.request)
         return redirect('registrar_huella')
 
 # VIEW PARA EL REGISTRO DE USUARIOS NORMALES
@@ -101,6 +105,7 @@ class RegisterNormalUserView(UserPassesTestMixin, CreateView):
             form,
             is_staff=False,
         )
+        _limpiar_tomas(self.request)
         return redirect('registrar_huella')  
 
 
@@ -144,17 +149,10 @@ def _tomas_guardadas(request):
     return list(tomas) if isinstance(tomas, list) else []
 
 
-def _png_del_kiosco(texto):
-    prefijo = 'data:image/png;base64,'
-    if not isinstance(texto, str) or not texto.startswith(prefijo):
-        return None
-    try:
-        png = base64.b64decode(texto[len(prefijo):], validate=True)
-    except (ValueError, TypeError):
-        return None
-    if not png.startswith(b'\x89PNG'):
-        return None
-    return texto
+def _limpiar_tomas(request):
+    """Borra las tomas a medias. La página de registro siempre empieza en la toma 1."""
+    request.session[SESION_TOMAS] = []
+    request.session.modified = True
 
 
 def _guardar_usuario(temp_data, template_bytes):
@@ -182,7 +180,7 @@ def _guardar_usuario(temp_data, template_bytes):
 
 # API PARA EL ESTADO DEL SENSOR Y REGISTRO DE HUELLAS
 def api_estado_sensor(request):
-    """Devuelve el texto actual del lector de huellas."""
+    #Devuelve el texto actual del lector de huellas.
     return JsonResponse({'mensaje': estado_sensor()})
 
 
@@ -190,14 +188,9 @@ def api_estado_sensor(request):
 def api_registrar_huella(request):
     if request.method == 'POST':
         temp_data = request.session.get('temp_user_data')
-
-        if not temp_data:
-            return JsonResponse({'status': 'error', 'message': 'Sesión caducada.'}, status=400)
-
         cuerpo = _cuerpo_json(request)
         if cuerpo.get('accion') == 'reiniciar':
-            request.session[SESION_TOMAS] = []
-            request.session.modified = True
+            _limpiar_tomas(request)
             return JsonResponse({
                 'status': 'reiniciado',
                 'message': 'Empezamos de nuevo. Captura la toma 1.',
@@ -205,6 +198,9 @@ def api_registrar_huella(request):
                 'total': TOMA_TOTAL,
                 'completo': False,
             })
+
+        if not temp_data:
+            return JsonResponse({'status': 'error', 'message': 'Sesión caducada.'}, status=400)
 
         if cuerpo.get('accion') != 'guardar':
             return JsonResponse(
@@ -225,8 +221,7 @@ def api_registrar_huella(request):
             try:
                 deserializar_template(base64.b64decode(tomas[0]))
             except (ValueError, OSError, json.JSONDecodeError, zlib.error):
-                request.session[SESION_TOMAS] = []
-                request.session.modified = True
+                _limpiar_tomas(request)
                 return JsonResponse(
                     {
                         'status': 'error',
@@ -251,19 +246,6 @@ def api_registrar_huella(request):
                 },
                 status=400,
             )
-        imagen = _png_del_kiosco(cuerpo.get('imagen'))
-        if imagen is None:
-            return JsonResponse(
-                {
-                    'status': 'error',
-                    'message': 'La foto de la toma no llegó. Vuelve a capturar.',
-                    'toma': len(tomas),
-                    'total': TOMA_TOTAL,
-                    'completo': False,
-                },
-                status=400,
-            )
-
         numero = len(tomas) + 1
         tomas.append(base64.b64encode(serializar_template(minucias)).decode('ascii'))
         request.session[SESION_TOMAS] = tomas
@@ -272,8 +254,7 @@ def api_registrar_huella(request):
         if numero < TOMA_TOTAL:
             return JsonResponse({
                 'status': 'captura',
-                'message': f'Toma {numero} lista. Revisa la foto y pulsa Continuar.',
-                'imagen': imagen,
+                'message': f'Toma {numero} lista. Levanta el dedo y pulsa Continuar.',
                 'toma': numero,
                 'total': TOMA_TOTAL,
                 'completo': False,
@@ -283,13 +264,11 @@ def api_registrar_huella(request):
             [deserializar_template(base64.b64decode(item)) for item in tomas]
         )
         if plantilla is None:
-            request.session[SESION_TOMAS] = []
-            request.session.modified = True
+            _limpiar_tomas(request)
             return JsonResponse(
                 {
                     'status': 'error',
                     'message': 'Las cuatro tomas no alcanzaron para una plantilla. Vuelve a registrar el centro del dedo.',
-                    'imagen': imagen,
                     'toma': 0,
                     'total': TOMA_TOTAL,
                     'completo': False,
@@ -301,12 +280,10 @@ def api_registrar_huella(request):
         template_bytes = serializar_template(plantilla)
         _guardar_usuario(temp_data, template_bytes)
         del request.session['temp_user_data']
-        request.session[SESION_TOMAS] = []
-        request.session.modified = True
+        _limpiar_tomas(request)
         return JsonResponse({
             'status': 'success',
             'message': 'Huella y usuario guardados. Ya puedes entrar.',
-            'imagen': imagen,
             'toma': numero,
             'total': TOMA_TOTAL,
             'completo': True,
@@ -314,6 +291,8 @@ def api_registrar_huella(request):
 
     # Manejo de la vista GET
     if request.method == 'GET':
+        # La UI siempre arranca en la toma 1.
+        _limpiar_tomas(request)
         temp_data = request.session.get('temp_user_data', {})
         
         # Verificamos si existe la bandera is_staff en la sesión
@@ -396,7 +375,7 @@ def api_login_huella(request):
                 
     return render(request, 'Usuarios/login_huella.html', {'usuario': user})
 
-# 4.  VISTAS DEL PANEL DE CONTROL
+# VISTAS DEL PANEL DE CONTROL
 
 class InicioView(UserPassesTestMixin, TemplateView):
     template_name = 'Usuarios/inicio.html'
@@ -411,7 +390,7 @@ class adminUsuariosView(UserPassesTestMixin, TemplateView):
         context = super().get_context_data(**kwargs)
         nombre = self.request.GET.get('nombre', '').strip() 
         email = self.request.GET.get('email', '').strip() 
-
+        
         if nombre or email:
             usuario = CustomUser.objects.filter(nombre__icontains=nombre, email__icontains=email)
         else:
@@ -424,6 +403,54 @@ class adminUsuariosView(UserPassesTestMixin, TemplateView):
         return self.request.user.is_authenticated and self.request.user.is_staff
 
 def perfil_usuario(request, usuario_id):
+    if not request.user.is_authenticated or not request.user.is_staff:
+        return redirect('login')
     # Buscamos al usuario en la BD
     usuario = get_object_or_404(CustomUser, id=usuario_id)
-    return render(request, 'Usuarios/ver_perfil.html', {'perfil': usuario})
+    return render(
+        request,
+        'Usuarios/ver_perfil.html',
+        {
+            'perfil': usuario,
+            'asunto_correo_default': ASUNTO_PERFIL_DEFAULT,
+        },
+    )
+
+
+@login_required
+@require_POST
+def enviar_correo_perfil_usuario(request, usuario_id):
+    if not request.user.is_staff:
+        return JsonResponse(
+            {'status': 'error', 'message': 'Solo el personal puede enviar este correo.'},
+            status=403,
+        )
+
+    usuario = get_object_or_404(CustomUser, id=usuario_id)
+    if not usuario.email:
+        return JsonResponse(
+            {'status': 'error', 'message': 'Este perfil no tiene correo.'},
+            status=400,
+        )
+
+    asunto = (request.POST.get('asunto') or '').strip() or ASUNTO_PERFIL_DEFAULT
+    cuerpo = (request.POST.get('cuerpo') or '').strip()
+    if not cuerpo:
+        return JsonResponse(
+            {'status': 'error', 'message': 'Escribe el contenido del correo.'},
+            status=400,
+        )
+
+    if not enviar_correo_perfil(usuario.email, asunto, cuerpo):
+        return JsonResponse(
+            {
+                'status': 'error',
+                'message': 'No se pudo enviar el correo. Revisa la configuración SMTP del servidor.',
+            },
+            status=502,
+        )
+
+    return JsonResponse({
+        'status': 'success',
+        'message': f'Correo enviado a {usuario.email}.',
+    })

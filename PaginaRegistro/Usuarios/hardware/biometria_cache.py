@@ -28,7 +28,7 @@ class IndiceBiometricoRAM:
                     try:
                         nuevo_padron[user_id] = deserializar_template(bytes(blob))
                     except Exception:
-                        # Ignora templates antiguos de 512b del AS608 que aún no se re-enrolan
+                        # Ignora plantillas que no son minucias de este lector
                         continue
             cls._padron = nuevo_padron
             cls._inicializado = True

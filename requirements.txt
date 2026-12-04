@@ -1,6 +1,5 @@
 Django
 pyserial
-adafruit-circuitpython-fingerprint
 numpy
 opencv-python-headless
 fingerprint-enhancer
